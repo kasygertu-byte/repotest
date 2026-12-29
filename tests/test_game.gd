@@ -4,12 +4,14 @@ func run() -> void:
 	game.play_solo()
 	var p := game.me()
 	check(game.phase == Game.Phase.PLAY and p != null, "solo run starts")
-	check(game.loot.size() == 14 and game.monsters.size() == 2, "floor 1 has 13 valuables, a sled and 2 creatures")
+	var worth := game.loot.values().filter(func(l: Loot) -> bool: return l.value > 0 and not l.is_weapon)
+	check(worth.size() == 13 and game.monsters.size() == 2, "floor 1 has 13 valuables and 2 creatures")
+	check(game.loot.values().filter(func(l: Loot) -> bool: return l.is_weapon).size() == 2, "and 2 weapons")
 	await ticks(240)
 	var intact := 0
 	var sunk := 0
 	for l: Loot in game.loot.values():
-		intact += int(l.value == l.full_value)
+		intact += int(l.is_weapon or l.value == l.full_value)
 		sunk += int(l.global_position.y < 0.0)
 	check(intact == game.loot.size() and sunk == 0, "loot settles undamaged (%d of %d)" % [intact, game.loot.size()])
 	clear_monsters()

@@ -45,6 +45,32 @@ server needs a TLS reverse proxy in front of it; pages served over `http://` can
 - A dead diver leaves a helmet. Carry it to the active winch or the bell to revive them at 40 health.
 - Once the quota is met you can leave, or keep hauling for extra pay.
 
+### Tumble
+
+`Q` throws the diver forward in a physics roll (20 stamina); `Q` or `Space` stands up again. Rolling into a creature
+hurts and stuns it. Heavy blows and explosions force a tumble, which also makes you drop what you hold.
+
+### Fighting
+
+- Any loose object hurts creatures when thrown, swung on the tether, or rammed with the sled. Heavier and faster is better,
+  and valuables chip. Bar stools, fire buckets and oars are worthless, so swing those.
+- Weapons: left click picks one up or drops it, right click attacks, `1` to `3` stow and draw on the belt.
+- Each run starts with a boathook beside the bell, and every floor hides one random weapon. The shop sells the rest.
+  Weapons on a belt or inside the bell carry over to the next floor. Gunfire is loud.
+
+| Weapon | Damage | Uses | Price |
+|---|---|---|---|
+| Boathook | 35 | 25 | $500 |
+| Anchor maul | 85 | 15 | $1100 |
+| Rivet pistol | 45 | 8 | $900 |
+| Brine scattergun | up to about 90 | 5 | $1300 |
+| Depth mine | up to 130, area | 1 | $450 |
+
+### Debug panel
+
+`B` opens it for the solo player or the host: god mode, flying, frozen creatures or tide, spawning, teleports, money,
+floor skips, tide clock and game speed. Clients of a crew cannot use it.
+
 | Creature | From floor | Hunts by | Answer |
 |---|---|---|---|
 | The Porter | 1 | Sound | Crouch, set loot down gently |
@@ -52,7 +78,7 @@ server needs a TLS reverse proxy in front of it; pages served over `http://` can
 | The Wick | 2 | Lamplight | Switch the lamp off |
 | The Guest | 3 | Moves only when unwatched | Keep looking at it |
 
-Thrown loot hurts creatures and flares stun them. A killed creature drops a black pearl.
+Flares stun creatures. A killed creature drops a black pearl.
 
 ## Code
 
@@ -62,6 +88,8 @@ Thrown loot hurts creatures and flares stun them. A killed creature drops a blac
 | `scripts/level.gd` | Seeded floor generator and navigation grid |
 | `scripts/player.gd` | Movement, camera, tether input |
 | `scripts/loot.gd`, `scripts/sled.gd` | Valuables, damage, lifting, sled |
+| `scripts/weapon.gd` | Held weapons |
+| `scripts/debug_panel.gd` | Debug panel |
 | `scripts/monster.gd` | Creature behaviour and models |
 | `scripts/hud.gd` | Menu, HUD, shop, map |
 | `scripts/art.gd`, `scripts/sfx.gd` | Procedural materials, meshes and sound |

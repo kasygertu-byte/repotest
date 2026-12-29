@@ -5,6 +5,8 @@ extends CanvasLayer
 var game: Game
 var shop_pay := 0
 var map_open := false
+var debug_panel: DebugPanel
+var belt: Label
 var paused := false
 
 var root: Control
@@ -165,8 +167,15 @@ func _build_play() -> void:
 	hint.offset_left = -640
 	hint.offset_right = -28
 	hint.offset_top = -48
+	hint.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hint.text = "LMB tether   Wheel reel   RMB throw   E use   F lamp   G flare   C crouch   Tab map"
+	hint.text = "LMB tether   Wheel reel   RMB throw   E use   F lamp   G flare   Q tumble   1-3 belt   Tab map"
+	belt = _label(play, 17, Art.BRASS)
+	belt.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	belt.offset_left = -360
+	belt.offset_right = 360
+	belt.offset_top = -84
+	belt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tide_bar = _bar(Color("4fb3ae"), Vector2.ZERO, Vector2.ONE)
 	tide_bar.fill_mode = ProgressBar.FILL_BOTTOM_TO_TOP
 	tide_bar.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
@@ -191,7 +200,32 @@ func _build_play() -> void:
 # --- Panels ---------------------------------------------------------------
 
 func blocking() -> bool:
-	return backdrop.visible
+	return backdrop.visible or debug_open()
+
+
+func debug_open() -> bool:
+	return debug_panel != null and debug_panel.visible
+
+
+func toggle_debug() -> void:
+	if not game.is_server():
+		toast("Only the host can use the debug panel.")
+		return
+	if debug_panel == null:
+		debug_panel = DebugPanel.new()
+		debug_panel.game = game
+		debug_panel.visible = false
+		root.add_child(debug_panel)
+	debug_panel.visible = not debug_panel.visible
+	_captured_once = false
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if debug_panel.visible else Input.MOUSE_MODE_CAPTURED
+
+
+func reset_debug() -> void:
+	if debug_panel:
+		debug_panel.queue_free()
+		debug_panel = null
 
 
 func show_phase() -> void:
@@ -280,7 +314,8 @@ func _controls() -> void:
 	panel_box.add_child(grid)
 	for pair: Array in [["WASD", "Move"], ["Mouse or arrows", "Look"], ["Left button", "Tether loot or sled"], ["Right button", "Throw"],
 			["Wheel", "Reel in or out"], ["E", "Winch and bell"], ["Shift", "Sprint (loud)"], ["C", "Crouch (silent)"],
-			["F", "Lamp"], ["G", "Flare"], ["Tab or M", "Map"], ["Esc or P", "Pause"]]:
+			["F", "Lamp"], ["G", "Flare"], ["Q", "Tumble, stand up"], ["1, 2, 3", "Weapon belt"],
+			["Right button", "Attack (armed)"], ["B", "Debug panel"], ["Tab or M", "Map"], ["Esc or P", "Pause"]]:
 		_label(grid, 16, Art.BRASS, pair[0])
 		_label(grid, 16, Art.FOAM, pair[1]).custom_minimum_size.x = 170
 
@@ -329,10 +364,13 @@ func _slider(parent: Control, lo: float, hi: float, now: float, action: Callable
 func _shop() -> void:
 	_open(Color("071a1e"))
 	_title("Dockside chandlery")
-	_text("Your share was $%d. The purse holds $%d and %d flare%s. Everything here is for the whole crew." \
-		% [shop_pay, game.money, game.flares, "" if game.flares == 1 else "s"])
+	var line2 := ""
+	if not game.armory.is_empty():
+		line2 = "\nWaiting by the bell: " + ", ".join(game.armory.map(func(a: Array) -> String: return a[0])) + "."
+	_text(("Your share was $%d. The purse holds $%d and %d flare%s. Everything here is for the whole crew." \
+		% [shop_pay, game.money, game.flares, "" if game.flares == 1 else "s"]) + line2)
 	var grid := GridContainer.new()
-	grid.columns = 2
+	grid.columns = 3
 	grid.add_theme_constant_override("h_separation", 12)
 	grid.add_theme_constant_override("v_separation", 10)
 	panel_box.add_child(grid)
@@ -344,7 +382,11 @@ func _shop() -> void:
 		if maxed:
 			line = "%s\nFully fitted" % d[0]
 		var b := _button(grid, line, func() -> void: game.to_server(game.req_buy, [u]), not maxed and game.money >= game.price(u))
-		b.custom_minimum_size = Vector2(330, 64)
+		b.custom_minimum_size = Vector2(300, 60)
+	for w: String in Weapon.ARMS:
+		var a: Array = Weapon.ARMS[w]
+		var b := _button(grid, "%s  $%d\n%s" % [w, a[5], a[8]], func() -> void: game.to_server(game.req_buy, [w]), game.money >= int(a[5]))
+		b.custom_minimum_size = Vector2(300, 60)
 	_button(panel_box, "Dive to floor %d" % game.depth, func() -> void: game.to_server(game.req_next, [])).grab_focus()
 
 
@@ -367,7 +409,7 @@ func hurt_flash() -> void:
 	flash.color.a = 0.45
 
 
-func popup(text: String, pos: Vector3) -> void:
+func popup(text: String, pos: Vector3, colour := Color("ff8d7a")) -> void:
 	var l := Label3D.new()
 	l.text = text
 	l.position = pos + Vector3(0, 0.4, 0)
@@ -376,7 +418,7 @@ func popup(text: String, pos: Vector3) -> void:
 	l.pixel_size = 0.004
 	l.font = body_font
 	l.font_size = 48
-	l.modulate = Color("ff8d7a")
+	l.modulate = colour
 	game.add_child(l)
 	var t := game.create_tween()
 	t.tween_property(l, "position:y", pos.y + 1.1, 0.9)
@@ -387,7 +429,13 @@ func popup(text: String, pos: Vector3) -> void:
 func _input(event: InputEvent) -> void:
 	if game.phase != Game.Phase.PLAY:
 		return
-	if event.is_action_pressed("pause"):
+	if event.is_action_pressed("debug") and not paused:
+		toggle_debug()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("pause") and debug_open():
+		toggle_debug()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("pause"):
 		if paused:
 			_resume()
 		else:
@@ -396,7 +444,7 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed("map") and not paused:
 		map_open = not map_open
 		get_viewport().set_input_as_handled()
-	elif event is InputEventMouseButton and event.pressed and not paused \
+	elif event is InputEventMouseButton and event.pressed and not paused and not debug_open() \
 			and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED # retried from a real click, as browsers require
 
@@ -410,7 +458,7 @@ func _process(delta: float) -> void:
 	# Esc in a browser frees the mouse without telling the game: treat that as pause.
 	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		_captured_once = true
-	elif _captured_once and not paused:
+	elif _captured_once and not paused and not debug_open():
 		_pause()
 	map_view.visible = map_open and not paused
 	_update_play()
@@ -426,6 +474,11 @@ func _update_play() -> void:
 	st_bar.value = p.stamina
 	status.text = "Health %d    Flares %d%s" % [p.hp, game.flares, "" if p.lamp_on else "    Lamp off"]
 	purse.text = "Hauled $%d\nPurse $%d" % [game.delivered, game.money]
+	var slots: Array = game.belts.get(p.peer, [[], [], []])
+	var names := PackedStringArray()
+	for i in 3:
+		names.append("%d  %s" % [i + 1, "%s (%d)" % slots[i] if not slots[i].is_empty() else "empty"])
+	belt.text = "      ".join(names)
 	tide_bar.max_value = 2.4
 	tide_bar.value = game.tide
 	tide_label.text = "Tide %.1f m" % game.tide
@@ -455,6 +508,11 @@ func _update_play() -> void:
 	cross.modulate = Art.BRASS if l else Color(1, 1, 1, 0.6)
 	if l == null:
 		item_label.text = _use_hint(p)
+	elif l.is_weapon:
+		var uses := "%s, %d left" % [l.kind, l.full_value]
+		item_label.text = uses + ("\nRight button attacks, left button drops" if p.grab_id == l.id else "\nLeft button picks it up")
+	elif l.kind in Loot.CLUTTER:
+		item_label.text = "%s\nWorthless. Good for hitting things" % l.kind
 	elif l.is_sled:
 		item_label.text = "Salvage sled\n$%d aboard" % game.sled.contents_value()
 	elif l.owner_peer:

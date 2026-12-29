@@ -5,7 +5,7 @@ G=${GODOT:-godot}
 T=$(mktemp -d)
 "$G" --headless --import >"$T/import.log" 2>&1
 pids=()
-for t in test_level test_game test_monsters; do
+for t in test_level test_game test_monsters test_combat; do
 	timeout 110 "$G" --headless --script "res://tests/$t.gd" >"$T/$t.log" 2>&1 & pids+=($!)
 done
 timeout 40 "$G" --headless -- --server >"$T/server.log" 2>&1 & server=$!

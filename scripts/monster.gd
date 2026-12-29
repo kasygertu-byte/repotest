@@ -37,6 +37,8 @@ var _last := Vector3.ZERO
 var body: Node3D
 var limbs: Array[Node3D] = []
 var glow: OmniLight3D
+var _shove := Vector3.ZERO
+var _label: Label3D
 
 
 func setup(g: Game, new_id: int, k: Kind, pos: Vector3) -> void:
@@ -80,6 +82,8 @@ func hurt(amount: int, from: Vector3) -> void:
 	_hit_grace = 0.5
 	hp -= amount
 	game.fx.rpc("hit", position + Vector3.UP, id)
+	game.net_popup.rpc(str(amount), chest())
+	game.net_monster_hp.rpc(id, hp)
 	if hp <= 0:
 		_drop()
 		game.kill_monster(self)
@@ -87,6 +91,27 @@ func hurt(amount: int, from: Vector3) -> void:
 		stun(1.6)
 	elif kind != Kind.PINCHER:
 		goal = from
+
+
+func chest() -> Vector3:
+	return position + Vector3(0, 0.4 if kind == Kind.PINCHER else 1.3, 0)
+
+
+## Knockback. It never pushes a creature off the walkable floor.
+func push(v: Vector3) -> void:
+	_shove = Vector3(v.x, 0, v.z)
+
+
+func _apply_push(delta: float) -> void:
+	if _shove.length() < 0.2:
+		return
+	var next := position + _shove * delta
+	_shove = _shove.move_toward(Vector3.ZERO, 14.0 * delta)
+	if game.level.nav.is_point_solid(game.level.nav_id(next)):
+		_shove = Vector3.ZERO
+		return
+	position = next
+	route.clear()
 
 
 func _drop() -> void:
@@ -111,6 +136,9 @@ func _physics_process(delta: float) -> void:
 	_check_thrown()
 	if hp <= 0:
 		return
+	_apply_push(delta)
+	if game.debug.get("freeze", false):
+		return
 	if state == State.STUN:
 		if timer <= 0.0:
 			_calm()
@@ -132,14 +160,34 @@ func _calm() -> void:
 	route.clear()
 
 
+## Any loose object hurts: thrown, swung on a tether, or rammed with the sled.
 func _check_thrown() -> void:
+	if _hit_grace > 0.0:
+		return
 	for l: Loot in game.loot.values():
-		if l.is_sled or l == prey or l.linear_velocity.length() < 4.5:
+		if l == prey or l.freeze:
 			continue
 		var d := l.global_position - position
-		if Vector2(d.x, d.z).length() < 0.75 and d.y > -0.3 and d.y < 2.4:
-			hurt(int(l.mass * l.linear_velocity.length() * 0.6) + 4, l.global_position)
-			return
+		var girth := 0.4 + maxf(l.size.x, maxf(l.size.y, l.size.z)) * 0.5
+		if absf(d.x) > girth or absf(d.z) > girth or d.y < -0.4 or d.y > 2.7 or Vector2(d.x, d.z).length() > girth:
+			continue
+		var v := l.linear_velocity
+		var speed := v.length()
+		var need := 4.0
+		if l.is_sled:
+			need = 3.0
+		else:
+			for p: Player in game.players.values():
+				if p.grab_id == l.id: # swinging counts, just walking up to it does not
+					speed = (v - p.motion).length()
+					need = 2.4
+		if speed < need:
+			continue
+		hurt(12 if l.is_sled else int(6.0 + speed * (1.5 + l.mass * 0.6)), l.global_position)
+		push(v.normalized() * clampf(l.mass * speed * 0.12, 1.5, 6.0))
+		if not l.is_sled:
+			l.struck_creature(position, speed)
+		return
 
 
 # --- Movement -------------------------------------------------------------
@@ -201,7 +249,11 @@ func _land_strike() -> void:
 	_cooldown = 1.3
 	if target and is_instance_valid(target) and not target.dead and not game.is_safe(target) \
 			and position.distance_to(target.global_position) < stat(4) + 0.45 and _sees(target):
+		var away := target.global_position - position
+		away.y = 0.0
 		game.hurt_player(target, int(stat(3)))
+		if stat(3) >= 20:
+			game.net_knock.rpc(target.peer, away.normalized() * 5.0 + Vector3.UP * 3.0)
 	if kind == Kind.GUEST:
 		_calm()
 
@@ -421,6 +473,18 @@ func _limb(pos: Vector3, length: float, r: float, m: Material, tip: Color) -> No
 
 
 func _process(delta: float) -> void:
+	if game.debug.get("labels", false):
+		if _label == null:
+			_label = Label3D.new()
+			_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			_label.no_depth_test = true
+			_label.position.y = 2.9
+			_label.pixel_size = 0.004
+			add_child(_label)
+		_label.text = "%s\n%s  %d hp" % [NAMES[kind], State.keys()[state].to_lower(), hp]
+	elif _label:
+		_label.queue_free()
+		_label = null
 	var step := position.distance_to(_last)
 	_last = position
 	_moved += step * 3.0

@@ -19,7 +19,12 @@ const KINDS := {
 	# Not placed by the level generator:
 	"Black pearl": [900, 1.5, 0.3, Vector3(0.34, 0.34, 0.34)],
 	"Diver helmet": [0, 5.0, 0.0, Vector3(0.5, 0.5, 0.5)],
+	# Worthless clutter, there to be swung and thrown:
+	"Bar stool": [0, 5.0, 0.0, Vector3(0.42, 0.75, 0.42)],
+	"Fire bucket": [0, 3.0, 0.0, Vector3(0.36, 0.36, 0.36)],
+	"Broken oar": [0, 3.5, 0.0, Vector3(0.22, 0.1, 1.5)],
 }
+const CLUTTER := ["Bar stool", "Fire bucket", "Broken oar"]
 const IMPACT := 2.6 # m/s of sudden velocity change a valuable shrugs off
 
 var game: Game
@@ -31,6 +36,7 @@ var fragility := 1.0
 var size := Vector3.ONE
 var owner_peer := 0 # diver helmets remember whose they are
 var is_sled := false
+var is_weapon := false
 var carrier: Monster
 var net_pos := Vector3.ZERO
 var net_rot := Quaternion.IDENTITY
@@ -139,6 +145,16 @@ func pull(p: Player, delta: float) -> void:
 	_grace = maxf(_grace, delta)
 
 
+## Called when this object strikes a creature. It rebounds, and valuables chip.
+func struck_creature(from: Vector3, speed: float) -> void:
+	var away := global_position - from
+	away.y = 0.2
+	linear_velocity = away.normalized() * minf(speed, 5.0) * 0.45
+	_grace = 0.1
+	if fragility > 0.0:
+		damage(maxi(1, int(full_value * fragility * speed * 0.008)))
+
+
 func throw(dir: Vector3) -> void:
 	apply_central_impulse(dir * minf(mass * 9.0, 55.0 + 12.0 * game.level_of("reel")))
 	_grace = 0.15
@@ -227,6 +243,19 @@ func _model(b: Art.Batch) -> void:
 		"Black pearl":
 			b.ball(0.16, Vector3.ZERO, Art.mat(Color("3a2b55"), 0.08, 0.6, 0.25))
 			b.ring(0.15, 0.2, Vector3.ZERO, brass)
+		"Bar stool":
+			b.cyl(0.2, 0.2, 0.08, Vector3(0, 0.33, 0), Art.mat(Color("a33f3a"), 0.9))
+			for i in 4:
+				var a := i * TAU / 4 + 0.78
+				b.cyl(0.02, 0.025, 0.68, Vector3(cos(a) * 0.14, -0.03, sin(a) * 0.14), wood)
+			b.ring(0.13, 0.165, Vector3(0, -0.15, 0), brass)
+		"Fire bucket":
+			b.cyl(0.18, 0.13, 0.32, Vector3.ZERO, Art.mat(Color("b8322c"), 0.5))
+			b.cyl(0.165, 0.165, 0.02, Vector3(0, 0.155, 0), Art.mat(Color("c9ae74"), 0.95))
+			b.ring(0.165, 0.19, Vector3(0, 0.16, 0), brass)
+		"Broken oar":
+			b.cyl(0.03, 0.03, 1.0, Vector3(0, 0, 0.22), wood, Vector3(PI / 2, 0, 0))
+			b.box(Vector3(0.2, 0.03, 0.5), Vector3(0, 0, -0.5), teal)
 		"Diver helmet":
 			b.ball(0.24, Vector3.ZERO, brass)
 			b.cyl(0.13, 0.13, 0.08, Vector3(0, 0.02, 0.21), Art.mat(Art.CORAL, 0.3, 0.0, 1.5), Vector3(PI / 2, 0, 0))

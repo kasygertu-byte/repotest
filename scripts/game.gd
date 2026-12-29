@@ -31,6 +31,10 @@ var tide := 0.04
 var clock := 0.0
 var level_seed := 0
 var over_text := ""
+var debug := {} # switches of the debug panel; only ever set on the server
+var env: Environment
+var belts := {} # peer -> 3 slots, each [] or [weapon, uses]
+var armory: Array = [] # weapons laid out by the bell on the next floor
 var hp_kept := {} # peer -> hp between floors
 
 var level: Level
@@ -73,7 +77,8 @@ func _setup_input() -> void:
 	var keys := {
 		"forward": [KEY_W], "back": [KEY_S], "left": [KEY_A], "right": [KEY_D],
 		"look_left": [KEY_LEFT], "look_right": [KEY_RIGHT], "look_up": [KEY_UP], "look_down": [KEY_DOWN],
-		"jump": [KEY_SPACE], "sprint": [KEY_SHIFT], "crouch": [KEY_C], "use": [KEY_E], "lamp": [KEY_F],
+		"jump": [KEY_SPACE], "sprint": [KEY_SHIFT], "crouch": [KEY_C], "tumble": [KEY_Q], "debug": [KEY_B], "slot1": [KEY_1], "slot2": [KEY_2], "slot3": [KEY_3],
+		"use": [KEY_E], "lamp": [KEY_F],
 		"flare": [KEY_G], "map": [KEY_TAB, KEY_M], "pause": [KEY_ESCAPE, KEY_P],
 	}
 	if not OS.has_feature("web"):
@@ -93,7 +98,7 @@ func _setup_input() -> void:
 
 
 func _setup_world() -> void:
-	var env := Environment.new()
+	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("04110f")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -208,6 +213,20 @@ func random_floor_point(near: Node3D = null) -> Vector3:
 	return Level.center(c) + Vector3(randf_range(-1.4, 1.4), 0, randf_range(-1.4, 1.4))
 
 
+func set_debug(key: String, on: bool) -> void:
+	debug[key] = on
+	if key == "bright":
+		env.ambient_light_energy = 1.6 if on else 0.42
+		env.fog_enabled = not on
+
+
+func _reset_debug() -> void:
+	debug = {}
+	set_debug("bright", false)
+	Engine.time_scale = 1.0
+	hud.reset_debug()
+
+
 # --- Connecting -----------------------------------------------------------
 
 func play_solo() -> void:
@@ -243,6 +262,7 @@ func to_menu(message := "") -> void:
 		multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	_clear()
+	_reset_debug()
 	phase = Phase.MENU
 	hud.show_phase()
 	if message:
@@ -299,6 +319,8 @@ func new_run(ids: Array = []) -> void:
 	upgrades = {}
 	flares = 1
 	hp_kept.clear()
+	belts = {}
+	armory = [["Boathook", 25]]
 	start_floor(ids if not ids.is_empty() else _crew_ids())
 
 
@@ -348,6 +370,15 @@ func _fill_floor() -> void:
 		var size: Vector3 = Loot.KINDS[kind_name][3]
 		total += v
 		_new_loot(kind_name, v, spots[i] + Vector3(0, size.y * 0.5, 0))
+	for i in 5 + depth: # clutter shares the leftover spots and the open floor
+		var at: Vector3 = spots[count + i] if count + i < spots.size() else random_floor_point()
+		_new_loot(Loot.CLUTTER.pick_random(), 0, at + Vector3(0, 0.5, 0))
+	_new_loot(Weapon.ARMS.keys().pick_random(), 0, random_floor_point() + Vector3(0, 0.4, 0))
+	for i in armory.size():
+		@warning_ignore("integer_division")
+		var at := Vector3(-3.9 + (i % 4) * 0.6, 0.4 + (i / 4) * 0.4, -3.6)
+		_new_loot(armory[i][0], 0, at, 0, armory[i][1])
+	armory = []
 	_quota_total = int(total * minf(0.4 + depth * 0.03, 0.62))
 	_advance_winch()
 	var dist := level.distances_from_start()
@@ -382,10 +413,13 @@ func _monster_list() -> Array:
 	return out.slice(0, 9)
 
 
-func _new_loot(kind: String, value: int, pos: Vector3, owner_id := 0) -> void:
+func _new_loot(kind: String, value: int, pos: Vector3, owner_id := 0, uses := 0) -> int:
 	var id := _next_id
 	_next_id += 1
+	if Weapon.ARMS.has(kind):
+		value = uses if uses > 0 else int(Weapon.ARMS[kind][2])
 	net_loot_in.rpc(id, kind, value, value, pos, owner_id)
+	return id
 
 
 func _new_monster(kind: int, pos: Vector3) -> void:
@@ -397,7 +431,8 @@ func _new_monster(kind: int, pos: Vector3) -> void:
 func _physics_process(delta: float) -> void:
 	if phase != Phase.PLAY or level == null:
 		return
-	clock += delta
+	if not debug.get("tide", false):
+		clock += delta
 	tide = tide_at(clock)
 	level.water.position.y = tide
 	if not is_server():
@@ -408,6 +443,7 @@ func _physics_process(delta: float) -> void:
 		var l: Loot = loot.get(p.grab_id)
 		if l and l.global_position.distance_to(p.eye()) < reach() + 3.0:
 			l.pull(p, delta)
+	_tumble_hits()
 	_drown(delta)
 	_deliver_helmets()
 	for r in _respawns.duplicate():
@@ -438,18 +474,82 @@ func _drown(delta: float) -> void:
 				hurt_player(p, 6)
 
 
+## A diver rolling at speed bowls creatures over.
+func _tumble_hits() -> void:
+	for p in living():
+		if not p.tumbling or p.motion.length() < 3.0:
+			continue
+		for m: Monster in monsters.values():
+			var d := m.position - p.global_position
+			if Vector2(d.x, d.z).length() < 0.95 and absf(d.y) < 1.6 and m._hit_grace <= 0.0:
+				m.hurt(15, p.global_position)
+				if monsters.has(m.id):
+					m.stun(1.5)
+					m.push(p.motion.normalized() * 5.0)
+
+
+## First creature along a ray, or the point where the ray ends.
+func ray_monster(from: Vector3, dir: Vector3, length: float) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(from, from + dir * length, 1)
+	var wall := get_world_3d().direct_space_state.intersect_ray(q)
+	var best := from.distance_to(wall.position) if wall else length
+	var found: Monster = null
+	for m: Monster in monsters.values():
+		var top := 0.9 if m.kind == Monster.Kind.PINCHER else 2.5
+		var ends := Geometry3D.get_closest_points_between_segments(from, from + dir * length,
+			m.position + Vector3(0, 0.25, 0), m.position + Vector3(0, top - 0.25, 0))
+		var t := from.distance_to(ends[0])
+		if ends[0].distance_to(ends[1]) < 0.45 and t < best:
+			best = t
+			found = m
+	return {"monster": found, "point": from + dir * best}
+
+
+func explode(w: Weapon) -> void:
+	var pos := w.global_position
+	var radius: float = w.stat(4)
+	net_loot_out.rpc(w.id)
+	fx.rpc("boom", pos, -1)
+	make_noise(pos, 30.0)
+	for m: Monster in monsters.values():
+		var d := m.chest().distance_to(pos)
+		if d < radius:
+			m.hurt(int(float(w.stat(1)) * (1.0 - 0.6 * d / radius)), pos)
+			m.push((m.position - pos).normalized() * 6.0)
+	for p in living():
+		var away := p.global_position + Vector3(0, 0.8, 0) - pos
+		if away.length() < radius:
+			var k := 1.0 - away.length() / radius
+			hurt_player(p, int(60.0 * k))
+			net_knock.rpc(p.peer, away.normalized() * 7.0 * k + Vector3.UP * 3.0)
+	for l: Loot in loot.values():
+		var away := l.global_position - pos
+		if away.length() < radius and not l.is_sled and not l.freeze:
+			var k := 1.0 - away.length() / radius
+			l.apply_central_impulse((away.normalized() + Vector3.UP * 0.5) * k * 7.0 * l.mass)
+			if l.fragility > 0.0:
+				l.damage(maxi(1, int(l.full_value * l.fragility * k * 0.5)))
+
+
 func make_noise(pos: Vector3, radius: float) -> void:
 	for m: Monster in monsters.values():
 		m.hear(pos, radius)
 
 
 func hurt_player(p: Player, amount: int) -> void:
-	if p.dead or phase != Phase.PLAY:
+	if debug.get("god", false) and p.local:
+		return
+	if amount <= 0 or p.dead or phase != Phase.PLAY:
 		return
 	var hp := maxi(0, p.hp - amount)
 	net_hp.rpc(p.peer, hp, hp == 0)
 	if hp == 0:
 		_new_loot("Diver helmet", 0, p.global_position + Vector3(0, 0.6, 0), p.peer)
+		for slot: Array in belts.get(p.peer, []):
+			if not slot.is_empty():
+				_new_loot(slot[0], 0, p.global_position + Vector3(randf_range(-0.4, 0.4), 0.9, randf_range(-0.4, 0.4)), 0, slot[1])
+		belts.erase(p.peer)
+		_push_stats()
 		_check_wipe()
 
 
@@ -555,6 +655,9 @@ func _try_leave() -> void:
 		hp_kept[p.peer] = maxi(p.hp, 40)
 	for id in _pending:
 		hp_kept[id] = max_hp()
+	for l: Loot in loot.values(): # weapons left outside the bell are lost
+		if l.is_weapon and in_bell(l.global_position):
+			armory.append([l.kind, l.full_value])
 	depth += 1
 	net_shop.rpc(pay)
 	_push_stats()
@@ -568,6 +671,38 @@ func req_throw(id: int, dir: Vector3) -> void:
 		p.grab_id = -1
 		l.throw(dir.normalized())
 		fx.rpc("throw", l.global_position, -1)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func req_attack(id: int, dir: Vector3) -> void:
+	var p: Player = players.get(sender())
+	var w := loot.get(id) as Weapon
+	if is_server() and phase == Phase.PLAY and w and p and not p.dead and p.grab_id == id and dir.is_finite():
+		w.attack(p, dir.normalized())
+
+
+## Belt slot: puts the held weapon away, draws the stored one, or swaps them.
+@rpc("any_peer", "call_remote", "reliable")
+func req_slot(slot: int) -> void:
+	var p: Player = players.get(sender())
+	if not is_server() or phase != Phase.PLAY or p == null or p.dead or p.tumbling or slot < 0 or slot > 2:
+		return
+	if not belts.has(p.peer):
+		belts[p.peer] = [[], [], []]
+	var stored: Array = belts[p.peer][slot]
+	var held := loot.get(p.grab_id) as Weapon
+	if held == null and stored.is_empty():
+		return
+	belts[p.peer][slot] = [held.kind, held.full_value] if held else []
+	if held:
+		net_loot_out.rpc(held.id)
+		p.grab_id = -1
+	if not stored.is_empty():
+		var id := _new_loot(stored[0], 0, p.eye() + p.look() * 0.6, 0, stored[1])
+		p.grab_id = id
+		if p.peer != my_id():
+			net_give.rpc_id(p.peer, id)
+	_push_stats()
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -585,6 +720,12 @@ func req_flare() -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func req_buy(u: String) -> void:
+	if is_server() and phase == Phase.SHOP and Weapon.ARMS.has(u) and money >= int(Weapon.ARMS[u][5]):
+		money -= int(Weapon.ARMS[u][5])
+		armory.append([u, Weapon.ARMS[u][2]])
+		fx.rpc("cash", Vector3.ZERO, -2)
+		_push_stats()
+		return
 	if not is_server() or phase != Phase.SHOP or not UPGRADES.has(u) or money < price(u):
 		return
 	if u not in ["flare", "medkit"] and level_of(u) >= UPGRADES[u][3]:
@@ -618,7 +759,7 @@ func req_next() -> void:
 
 func _push_stats() -> void:
 	net_stats.rpc({"money": money, "upgrades": upgrades, "flares": flares, "quota": quota, "winch": winch_index,
-		"delivered": delivered, "depth": depth, "clock": clock, "hp": hp_kept})
+		"delivered": delivered, "depth": depth, "clock": clock, "hp": hp_kept, "belts": belts, "armory": armory})
 
 
 @rpc("authority", "call_local", "reliable")
@@ -632,6 +773,8 @@ func net_stats(s: Dictionary) -> void:
 	depth = s.depth
 	clock = s.clock
 	hp_kept = s.hp
+	belts = s.belts
+	armory = s.armory
 	hud.refresh()
 
 
@@ -702,7 +845,7 @@ func net_player_out(id: int) -> void:
 func net_loot_in(id: int, kind: String, value: int, full: int, pos: Vector3, owner_id: int) -> void:
 	if loot.has(id) or level == null:
 		return
-	var l := Loot.new()
+	var l: Loot = Weapon.new() if Weapon.ARMS.has(kind) else Loot.new()
 	l.setup(self, id, kind, value)
 	l.full_value = full
 	l.owner_peer = owner_id
@@ -762,6 +905,69 @@ func net_hp(id: int, hp: int, dead: bool) -> void:
 
 
 @rpc("authority", "call_local", "reliable")
+func net_heal(id: int, hp: int) -> void:
+	var p: Player = players.get(id)
+	if p and not p.dead:
+		p.hp = hp
+
+
+@rpc("authority", "call_local", "reliable")
+func net_knock(id: int, impulse: Vector3) -> void:
+	var p: Player = players.get(id)
+	if p and p.local and not p.dead:
+		p.start_tumble(impulse, 0.9)
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_give(id: int) -> void:
+	if me():
+		me().grab_id = id
+
+
+@rpc("authority", "call_local", "reliable")
+func net_charge(id: int, uses: int) -> void:
+	var l: Loot = loot.get(id)
+	if l:
+		l.full_value = uses
+
+
+@rpc("authority", "call_local", "reliable")
+func net_monster_hp(id: int, hp: int) -> void:
+	var m: Monster = monsters.get(id)
+	if m:
+		m.hp = hp
+
+
+@rpc("authority", "call_local", "reliable")
+func net_popup(text: String, pos: Vector3) -> void:
+	hud.popup(text, pos, Color("ffe08a"))
+
+
+@rpc("authority", "call_local", "reliable")
+func net_swing(id: int) -> void:
+	var w := loot.get(id) as Weapon
+	if w:
+		w._swing = 0.0
+		sfx.at("swing", w.global_position)
+
+
+@rpc("authority", "call_local", "reliable")
+func net_shot(from: Vector3, to: Vector3) -> void:
+	var length := from.distance_to(to)
+	if length < 0.2:
+		return
+	var streak := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(0.012, 0.012, length)
+	mesh.material = Art.mat(Color("ffdf9a"), 0.5, 0.0, 2.0)
+	streak.mesh = mesh
+	add_child(streak)
+	var up := Vector3.UP if absf((to - from).normalized().y) < 0.98 else Vector3.RIGHT
+	streak.look_at_from_position((from + to) * 0.5, to, up)
+	get_tree().create_timer(0.07).timeout.connect(streak.queue_free)
+
+
+@rpc("authority", "call_local", "reliable")
 func net_revive(id: int, hp: int, pos: Vector3) -> void:
 	var p: Player = players.get(id)
 	if p:
@@ -803,6 +1009,12 @@ func fx(kind: String, pos: Vector3, _id: int) -> void:
 		"flare":
 			sfx.at("flare", pos, 6.0)
 			_flash(pos)
+		"boom":
+			sfx.at("boom", pos, 8.0)
+			_flash(pos)
+			_shards(pos)
+			if me():
+				me().shake(clampf(2.0 - me().global_position.distance_to(pos) * 0.15, 0.0, 1.5))
 		_:
 			sfx.at(kind, pos, 4.0)
 	if kind == "crash":
@@ -842,7 +1054,7 @@ func _shards(pos: Vector3) -> void:
 func _send_snapshot() -> void:
 	var things := []
 	for l: Loot in loot.values():
-		if not l.sleeping:
+		if not l.sleeping or l.freeze:
 			things.append([l.id, l.global_position, l.quaternion])
 	# Sleeping loot is repeated now and then, for divers who joined late.
 	if Engine.get_physics_frames() % 60 < 4:
@@ -872,7 +1084,7 @@ func net_snap(things: Array, beasts: Array, t: float) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func rx_player(pos: Vector3, yaw: float, pitch: float, flags: int, grab: int, grab_local: Vector3, dist: float) -> void:
+func rx_player(pos: Vector3, yaw: float, pitch: float, flags: int, grab: int, grab_local: Vector3, dist: float, roll: Quaternion) -> void:
 	var p: Player = players.get(sender())
 	if p == null or p.local or not pos.is_finite() or not grab_local.is_finite():
 		return
@@ -882,6 +1094,9 @@ func rx_player(pos: Vector3, yaw: float, pitch: float, flags: int, grab: int, gr
 	p.lamp_on = flags & 1
 	p.crouching = flags & 2
 	p.sprinting = flags & 4
+	p.tumbling = flags & 8
+	if roll.is_finite() and roll.length_squared() > 0.5:
+		p.tumble_rot = roll.normalized()
 	p.grab_id = grab
 	p.grab_local = grab_local
 	p.grab_dist = clampf(dist, 1.0, reach())
@@ -908,5 +1123,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("lamp") and not p.dead:
 		p.lamp_on = not p.lamp_on
 		sfx.ui("click")
+	elif event.is_action_pressed("slot1"):
+		to_server(req_slot, [0])
+	elif event.is_action_pressed("slot2"):
+		to_server(req_slot, [1])
+	elif event.is_action_pressed("slot3"):
+		to_server(req_slot, [2])
 	elif event.is_action_pressed("flare") and not p.dead:
 		to_server(req_flare, [])
